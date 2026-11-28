@@ -1,6 +1,7 @@
 import { watch, type FSWatcher } from "node:fs"
+import { cpus, freemem, totalmem } from "node:os"
 import type { Plugin } from "@opencode/plugin/gui"
-import { SessionsIpc } from "./contract"
+import { SessionsIpc, SystemIpc } from "./contract"
 import { claudeSource } from "../sources/claude"
 import { buildTransfer, type TransferClient } from "../core/transfer"
 import {
@@ -19,10 +20,44 @@ import type { SessionSummary } from "../core/types"
  */
 export const main: Plugin.MainSetup = (ctx) => {
   const sources = [claudeSource]
+  const systemProvider = ctx.provide(SystemIpc, {
+    read: async () => {
+      const current = cpuSnapshot()
+      const cpuCores = current.map((cpu, index) => {
+        const previous = previousCpu[index]
+        const elapsed = cpu.total - (previous?.total ?? cpu.total)
+        const idle = cpu.idle - (previous?.idle ?? cpu.idle)
+        return elapsed > 0
+          ? Math.round(Math.max(0, Math.min(100, (1 - idle / elapsed) * 100)))
+          : 0
+      })
+      previousCpu = current
+      const totalMemory = totalmem()
+
+      return {
+        cpuPercent: cpuCores.length
+          ? Math.round(cpuCores.reduce((sum, value) => sum + value, 0) / cpuCores.length)
+          : 0,
+        cpuCores,
+        usedMemory: totalMemory - freemem(),
+        totalMemory,
+        sampledAt: Date.now(),
+      }
+    },
+  })
   let cache: SessionSummary[] = []
   let dirty = true
   let debounce: ReturnType<typeof setTimeout> | undefined
   let fsWatcher: FSWatcher | undefined
+
+  function cpuSnapshot() {
+    return cpus().map((cpu) => {
+      const total = Object.values(cpu.times).reduce((sum, time) => sum + time, 0)
+      return { total, idle: cpu.times.idle }
+    })
+  }
+
+  let previousCpu = cpuSnapshot()
 
   const provider = ctx.provide(SessionsIpc, {
     list: async () => {
@@ -118,5 +153,6 @@ export const main: Plugin.MainSetup = (ctx) => {
     if (debounce) clearTimeout(debounce)
     fsWatcher?.close()
     provider.dispose()
+    systemProvider.dispose()
   })
 }

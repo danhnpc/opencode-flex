@@ -14,6 +14,8 @@ import {
   type Plugin,
 } from "@opencode/plugin/gui"
 import { SessionsView } from "./view"
+import { UsageView } from "./usage"
+import { SystemView } from "./system"
 import type { definition } from "./definition"
 import {
   agentFor,
@@ -24,9 +26,13 @@ import {
 } from "../core/mode"
 
 const TAB = "sessions"
+const USAGE_TAB = "usage"
+const SYSTEM_TAB = "system"
 
 export const setup: Plugin.Setup<typeof definition> = (ctx) => {
   const key = () => `${ctx.id}:${TAB}`
+  const usageKey = () => `${ctx.id}:${USAGE_TAB}`
+  const systemKey = () => `${ctx.id}:${SYSTEM_TAB}`
 
   const iconFor = (mode: FlexMode) =>
     mode === "plan"
@@ -79,6 +85,36 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
     render: () => <SessionsView />,
   })
 
+  ctx.add(Panel, {
+    id: USAGE_TAB,
+    region: "side",
+    list: (): PanelTab[] => [
+      {
+        id: USAGE_TAB,
+        get title() {
+          return ctx.t("usage.title")
+        },
+        closable: "hover",
+      },
+    ],
+    render: () => <UsageView />,
+  })
+
+  ctx.add(Panel, {
+    id: SYSTEM_TAB,
+    region: "side",
+    list: (): PanelTab[] => [
+      {
+        id: SYSTEM_TAB,
+        get title() {
+          return ctx.t("system.title")
+        },
+        closable: "hover",
+      },
+    ],
+    render: () => <SystemView />,
+  })
+
   ctx.add(
     Command,
     (): CommandType => ({
@@ -100,6 +136,56 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
     run: () => {
       const session = ctx.sessions.current()
       if (session) ctx.layout.open(key(), session, { tab: "select" })
+    },
+  }))
+
+  ctx.add(
+    Command,
+    (): CommandType => ({
+      id: "open-system",
+      title: ctx.t("command.system"),
+      group: ctx.t("command.group"),
+      run: () => {
+        const session = ctx.sessions.current()
+        if (session) ctx.layout.open(systemKey(), session, { tab: "select" })
+      },
+    }),
+  )
+
+  ctx.add(MenuItem, (): MenuItem => ({
+    menu: "session.panel",
+    id: "system",
+    title: ctx.t("system.title"),
+    icon: "monitor",
+    order: 62,
+    run: () => {
+      const session = ctx.sessions.current()
+      if (session) ctx.layout.open(systemKey(), session, { tab: "select" })
+    },
+  }))
+
+  ctx.add(
+    Command,
+    (): CommandType => ({
+      id: "open-usage",
+      title: ctx.t("command.usage"),
+      group: ctx.t("command.group"),
+      run: () => {
+        const session = ctx.sessions.current()
+        if (session) ctx.layout.open(usageKey(), session, { tab: "select" })
+      },
+    }),
+  )
+
+  ctx.add(MenuItem, (): MenuItem => ({
+    menu: "session.panel",
+    id: "usage",
+    title: ctx.t("usage.title"),
+    icon: "window-analytics",
+    order: 61,
+    run: () => {
+      const session = ctx.sessions.current()
+      if (session) ctx.layout.open(usageKey(), session, { tab: "select" })
     },
   }))
 

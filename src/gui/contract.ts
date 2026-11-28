@@ -14,6 +14,14 @@ export const SessionSummarySchema = Schema.Struct({
   path: Schema.String,
 })
 
+export const SystemMetricsSchema = Schema.Struct({
+  cpuPercent: Schema.Number,
+  cpuCores: Schema.Array(Schema.Number),
+  usedMemory: Schema.Number,
+  totalMemory: Schema.Number,
+  sampledAt: Schema.Number,
+})
+
 /**
  * Typed bridge between the Electron main process (filesystem + OpenCode client)
  * and every window (the panel). No model call crosses this bridge.
@@ -32,5 +40,12 @@ export const SessionsIpc = Ipc.define({
   },
   events: {
     changed: Schema.Boolean,
+  },
+})
+
+export const SystemIpc = Ipc.define({
+  id: "flex-session-bridge.system",
+  methods: {
+    read: { output: SystemMetricsSchema },
   },
 })
