@@ -1,6 +1,6 @@
 {
   "name": "flex-session-bridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "OpenCode Desktop panel that lists local AI coding sessions and lets OpenCode's own model continue them.",
   "type": "module",
   "license": "MIT",
