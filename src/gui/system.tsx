@@ -1,4 +1,4 @@
-import { For, Show, createSignal, onCleanup, onMount } from "solid-js"
+import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import { usePlugin } from "@opencode/plugin/gui"
 import type { definition } from "./definition"
 import { SystemIpc } from "./contract"
@@ -9,6 +9,13 @@ type Metrics = {
   usedMemory: number
   totalMemory: number
   sampledAt: number
+}
+
+type ProcRow = {
+  pid: number
+  name: string
+  cpuPercent: number
+  memoryBytes: number
 }
 
 const shell: Record<string, string> = {
@@ -36,6 +43,11 @@ function gib(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(1)} GB`
 }
 
+function ram(bytes: number): string {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} G`
+  return `${Math.max(1, Math.round(bytes / 1024 ** 2))} M`
+}
+
 export function SystemView() {
   const ctx = usePlugin<typeof definition>()
   const ipc = ctx.main(SystemIpc)
@@ -43,6 +55,13 @@ export function SystemView() {
   const [cpuHistory, setCpuHistory] = createSignal<number[]>([])
   const [memoryHistory, setMemoryHistory] = createSignal<number[]>([])
   const [error, setError] = createSignal("")
+
+  // Per-process list is opt-in: collapsed by default, sampled only while open.
+  const [procsOpen, setProcsOpen] = createSignal(false)
+  const [processes, setProcesses] = createSignal<ProcRow[]>([])
+  const [procTotalMemory, setProcTotalMemory] = createSignal(0)
+  const [procError, setProcError] = createSignal("")
+  const [procSort, setProcSort] = createSignal<"ram" | "cpu">("ram")
 
   let disposed = false
   let reading = false
@@ -69,11 +88,59 @@ export function SystemView() {
     }
   }
 
+  let procBusy = false
+  let procTimer: ReturnType<typeof setInterval> | undefined
+
+  const refreshProcs = async () => {
+    if (procBusy || disposed) return
+    procBusy = true
+    try {
+      const next = await ipc.processes({ signal: ctx.signal })
+      if (disposed) return
+      setProcesses(next.processes.map((proc) => ({ ...proc })))
+      setProcTotalMemory(next.totalMemory)
+      setProcError("")
+    } catch (cause) {
+      if (!disposed && !ctx.signal.aborted) {
+        setProcError(cause instanceof Error ? cause.message : String(cause))
+      }
+    } finally {
+      procBusy = false
+    }
+  }
+
+  const stopProcs = () => {
+    if (procTimer) {
+      clearInterval(procTimer)
+      procTimer = undefined
+    }
+  }
+
+  const toggleProcs = () => {
+    const open = !procsOpen()
+    setProcsOpen(open)
+    if (open) {
+      // First call seeds the CPU-time baseline, the second yields real percents.
+      void refreshProcs().then(() => void refreshProcs())
+      procTimer = setInterval(() => void refreshProcs(), 2500)
+    } else {
+      stopProcs()
+    }
+  }
+
+  const sortedProcs = createMemo(() => {
+    const rows = [...processes()]
+    return procSort() === "ram"
+      ? rows.sort((a, b) => b.memoryBytes - a.memoryBytes)
+      : rows.sort((a, b) => b.cpuPercent - a.cpuPercent)
+  })
+
   onMount(() => {
     void refresh()
     const interval = setInterval(() => void refresh(), 1000)
     onCleanup(() => {
       disposed = true
+      stopProcs()
       clearInterval(interval)
     })
   })
@@ -170,7 +237,16 @@ export function SystemView() {
 
       <Show when={metrics()} fallback={<div style={{ opacity: "0.6", padding: "8px 2px" }}>{ctx.t("system.loading")}</div>}>
         {(current) => (
-          <div style={{ display: "flex", "flex-direction": "column", gap: "8px" }}>
+          <div
+            style={{
+              display: "flex",
+              "flex-direction": "column",
+              gap: "8px",
+              flex: "1",
+              "min-height": "0",
+              overflow: "auto",
+            }}
+          >
             {metricCard(
               ctx.t("system.cpu"),
               () => current().cpuPercent,
@@ -241,6 +317,141 @@ export function SystemView() {
               memoryHistory,
               "#a78bfa",
             )}
+            <div style={{ ...card, padding: "0" }}>
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={toggleProcs}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault()
+                    toggleProcs()
+                  }
+                }}
+                style={{
+                  display: "flex",
+                  "align-items": "baseline",
+                  gap: "6px",
+                  width: "100%",
+                  padding: "10px 12px",
+                  "box-sizing": "border-box",
+                  border: "none",
+                  background: "transparent",
+                  color: "inherit",
+                  cursor: "pointer",
+                  "font-size": "12px",
+                }}
+              >
+                <span style={{ width: "12px" }}>{procsOpen() ? "▾" : "▸"}</span>
+                <strong>{ctx.t("system.processes")}</strong>
+                <div style={{ flex: "1" }} />
+                <Show when={!procsOpen()}>
+                  <span style={{ "font-size": "10px", opacity: "0.5" }}>
+                    {ctx.t("system.processes.hint")}
+                  </span>
+                </Show>
+                <Show when={procsOpen()}>
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      setProcSort(procSort() === "ram" ? "cpu" : "ram")
+                    }}
+                    style={{
+                      padding: "2px 8px",
+                      border: "1px solid rgba(127,127,127,.3)",
+                      "border-radius": "6px",
+                      background: "transparent",
+                      color: "inherit",
+                      cursor: "pointer",
+                      "font-size": "10px",
+                    }}
+                  >
+                    {procSort() === "ram"
+                      ? ctx.t("system.processes.sortRam")
+                      : ctx.t("system.processes.sortCpu")}
+                  </button>
+                </Show>
+              </div>
+              <Show when={procsOpen()}>
+                <div style={{ padding: "0 12px 10px" }}>
+                  <Show when={procError()}>
+                    <div style={{ color: "#f87171", "font-size": "11px", "margin-bottom": "6px" }}>
+                      {procError()}
+                    </div>
+                  </Show>
+                  <Show
+                    when={sortedProcs().length > 0}
+                    fallback={
+                      <div style={{ opacity: "0.6", "font-size": "11px", padding: "6px 0" }}>
+                        {procError() ? "" : ctx.t("system.processes.loading")}
+                      </div>
+                    }
+                  >
+                    <For each={sortedProcs()}>
+                      {(proc) => (
+                        <div
+                          title={`PID ${proc.pid}`}
+                          style={{
+                            display: "flex",
+                            "align-items": "center",
+                            gap: "8px",
+                            padding: "4px 0",
+                            "border-top": "1px solid rgba(127,127,127,.12)",
+                            "font-size": "11px",
+                          }}
+                        >
+                          <span
+                            style={{
+                              flex: "1",
+                              "min-width": "0",
+                              overflow: "hidden",
+                              "text-overflow": "ellipsis",
+                              "white-space": "nowrap",
+                            }}
+                          >
+                            {proc.name}
+                          </span>
+                          <span
+                            style={{
+                              width: "38px",
+                              "text-align": "right",
+                              "font-variant-numeric": "tabular-nums",
+                              opacity: procSort() === "cpu" ? 1 : 0.65,
+                            }}
+                          >
+                            {proc.cpuPercent}%
+                          </span>
+                          <span
+                            style={{
+                              width: "64px",
+                              "text-align": "right",
+                              "font-variant-numeric": "tabular-nums",
+                              opacity: procSort() === "ram" ? 1 : 0.65,
+                            }}
+                          >
+                            {ram(proc.memoryBytes)}
+                          </span>
+                          <span
+                            style={{
+                              width: "38px",
+                              "text-align": "right",
+                              "font-variant-numeric": "tabular-nums",
+                              opacity: "0.5",
+                              "font-size": "10px",
+                            }}
+                          >
+                            {procTotalMemory()
+                              ? `${Math.round((proc.memoryBytes / procTotalMemory()) * 100)}%`
+                              : ""}
+                          </span>
+                        </div>
+                      )}
+                    </For>
+                  </Show>
+                </div>
+              </Show>
+            </div>
             <div style={{ padding: "2px", "font-size": "10px", opacity: "0.5" }}>
               {ctx.t("system.updated")} {new Date(current().sampledAt).toLocaleTimeString()}
             </div>

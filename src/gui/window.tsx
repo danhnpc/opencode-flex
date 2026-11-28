@@ -21,6 +21,7 @@ import {
   agentFor,
   DEFAULT_MODE,
   MODES,
+  modeFromSession,
   permissionsFor,
   type FlexMode,
 } from "../core/mode"
@@ -40,9 +41,6 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
       : mode === "manual"
         ? "edit"
         : "chevron-double-right"
-
-  const toneFor = (mode: FlexMode) =>
-    mode === "plan" ? "warning" : mode === "auto" ? "danger" : undefined
 
   /** Sessions we never touched keep OpenCode's native allow-all behaviour,
    * which is exactly what the "auto" label means. */
@@ -198,12 +196,34 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
   }))
 
+  /** The store is only a cache of what we asked for. When a session arrives
+   * with an agent or permission set we did not choose (restored after a
+   * restart, changed elsewhere, created by another tool), follow the real
+   * state so the pill never claims a mode the session is not in. */
+  const reconcile = async (sessionID: string) => {
+    try {
+      const info = await ctx.client.session.get({ sessionID })
+      const actual = modeFromSession(
+        (info as { agent?: string }).agent,
+        (info as { permissions?: unknown }).permissions,
+      )
+      if (ctx.stores.modes.value.byId[sessionID] !== actual) {
+        ctx.stores.modes.set({
+          byId: { ...ctx.stores.modes.value.byId, [sessionID]: actual },
+        })
+      }
+    } catch {
+      // A session that vanished mid-route keeps its stored label.
+    }
+  }
+
   // "Tu mo": whenever a session is routed, make sure our pinned tab is selected.
   createKeyed(
     () => ctx.sessions.current()?.id,
-    () => {
+    (sessionID) => {
       const session = ctx.sessions.current()
       if (session) ctx.layout.open(key(), session, { tab: "select" })
+      if (sessionID) void reconcile(sessionID)
     },
   )
 
@@ -215,9 +235,10 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
       const sessionID = input.session.id
       const current = modeOf(sessionID)
       return {
-        label: ctx.t(`mode.${current}.label`),
+        // The host owns the capsule, so the dropdown caret comes from the text:
+        // it makes the pill read as a picker, like the model and effort controls.
+        label: `${ctx.t(`mode.${current}.label`)} ▾`,
         icon: iconFor(current),
-        tone: toneFor(current),
         title: ctx.t("mode.title"),
         rows: MODES.map(
           (mode): ComposerPillRow => ({
@@ -225,7 +246,6 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
             label: ctx.t(`mode.${mode}.label`),
             detail: ctx.t(`mode.${mode}.detail`),
             icon: iconFor(mode),
-            tone: toneFor(mode),
             run: () => setMode(sessionID, mode),
           }),
         ),
@@ -244,11 +264,41 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
     `
 [data-component="session-plugin-pills"][data-flex-relocated="true"] {
   order: 1;
-  gap: 4px;
+  gap: 6px;
   margin-inline: 4px 2px;
 }
+/* The host paints this capsule as a raised box. Inside the composer's control
+   row it should read like the app's own ghost pickers: 28px tall, no fill, no
+   shadow, tighter padding. The capsule element is the one carrying
+   data-slot="session-plugin-pill" (and data-component-pill="true"). */
 [data-component="session-plugin-pills"][data-flex-relocated="true"] [data-slot="session-plugin-pill"] {
   height: 28px;
+  padding-inline: 8px;
+  gap: 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+  font-weight: 440;
+  outline: none;
+}
+/* Keep a hint of fill while its menu is open, so the pill stays discoverable. */
+[data-component="session-plugin-pills"][data-flex-relocated="true"] [data-slot="session-plugin-pill"][data-expanded="true"] {
+  background: rgba(127, 127, 127, 0.14);
+}
+/* The host re-draws its raised box on hover, with a more specific selector
+   than the static rule above. Match that chain, then take the edge away, so
+   only the host's own hover fill stays — which is what the ghost pickers do. */
+[data-component="session-plugin-pills"][data-flex-relocated="true"]
+  [data-slot="session-plugin-pill"]:hover:not(:active):not([data-expanded="true"]),
+[data-component="session-plugin-pills"][data-flex-relocated="true"]
+  [data-slot="session-plugin-pill"]:active,
+[data-component="session-plugin-pills"][data-flex-relocated="true"]
+  [data-slot="session-plugin-pill"]:focus-visible {
+  border: none;
+  border-color: transparent;
+  box-shadow: none;
+  outline: none;
 }
 `.trim(),
   )

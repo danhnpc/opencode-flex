@@ -12,12 +12,28 @@ export const SessionSummarySchema = Schema.Struct({
   status: Schema.String,
   size: Schema.Number,
   path: Schema.String,
+  kind: Schema.Union([Schema.Literal("main"), Schema.Literal("subagent")]),
+  parentSessionId: Schema.optional(Schema.String),
+  agentId: Schema.optional(Schema.String),
 })
 
 export const SystemMetricsSchema = Schema.Struct({
   cpuPercent: Schema.Number,
   cpuCores: Schema.Array(Schema.Number),
   usedMemory: Schema.Number,
+  totalMemory: Schema.Number,
+  sampledAt: Schema.Number,
+})
+
+export const ProcessInfoSchema = Schema.Struct({
+  pid: Schema.Number,
+  name: Schema.String,
+  cpuPercent: Schema.Number,
+  memoryBytes: Schema.Number,
+})
+
+export const ProcessSampleSchema = Schema.Struct({
+  processes: Schema.Array(ProcessInfoSchema),
   totalMemory: Schema.Number,
   sampledAt: Schema.Number,
 })
@@ -47,5 +63,6 @@ export const SystemIpc = Ipc.define({
   id: "flex-session-bridge.system",
   methods: {
     read: { output: SystemMetricsSchema },
+    processes: { output: ProcessSampleSchema },
   },
 })

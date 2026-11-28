@@ -1,5 +1,7 @@
 /** Shared shapes. Kept free of Node and framework imports so both processes can evaluate them. */
 
+export type SessionKind = "main" | "subagent"
+
 export interface SessionSummary {
   /** `${source}:${localId}` — source-prefixed so more adapters can be added later. */
   id: string
@@ -12,6 +14,12 @@ export interface SessionSummary {
   status: string
   size: number
   path: string
+  /** Subagent transcripts are listed under their parent instead of standalone. */
+  kind: SessionKind
+  /** For `kind: "subagent"`: the parent session's local id. */
+  parentSessionId?: string
+  /** For `kind: "subagent"`: Claude Code's agent id, when present. */
+  agentId?: string
 }
 
 export interface TranscriptTurn {

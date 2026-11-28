@@ -1,4 +1,5 @@
 import { open, readdir, readFile, stat } from "node:fs/promises"
+import type { Dirent } from "node:fs"
 import { join } from "node:path"
 import { homedir } from "node:os"
 import type {
@@ -28,6 +29,9 @@ interface Meta {
   status: string
   size: number
   sessionId: string
+  kind: "main" | "subagent"
+  parentSessionId?: string
+  agentId?: string
 }
 
 function parse(line: string): Json | undefined {
@@ -162,6 +166,9 @@ class ClaudeSource implements SourceAdapter {
       status: m.status,
       size: m.size,
       path,
+      kind: m.kind,
+      ...(m.parentSessionId ? { parentSessionId: m.parentSessionId } : {}),
+      ...(m.agentId ? { agentId: m.agentId } : {}),
     }
   }
 
@@ -177,25 +184,56 @@ class ClaudeSource implements SourceAdapter {
       return []
     }
 
-    // Only the .jsonl files directly under projects/<encoded-cwd>/ are real
-    // sessions. Nested <session-uuid>/subagents/agent-*.jsonl files are logs of
-    // subagents belonging to a parent session, not standalone conversations,
-    // so listing them would flood the panel with duplicates.
-    const files: Array<{ path: string; project: string; localId: string }> = []
+    // Files directly under projects/<encoded-cwd>/ are the main transcripts.
+    // Subagent logs live nested in projects/<cwd>/<session-uuid>/subagents/*.jsonl
+    // and are listed as children of their parent instead of standalone rows,
+    // because they are part of a parent conversation, not separate sessions.
+    type Listed = {
+      path: string
+      project: string
+      localId: string
+      kind: "main" | "subagent"
+      parentSessionId?: string
+      agentId?: string
+    }
+    const files: Listed[] = []
     for (const project of projects) {
       const dir = join(root, project)
-      let names: string[]
+      let entries: Dirent[]
       try {
-        names = await readdir(dir)
+        entries = await readdir(dir, { withFileTypes: true })
       } catch {
         continue
       }
-      for (const name of names) {
-        if (!name.endsWith(".jsonl")) continue
-        const localId = name.slice(0, -6)
-        const path = join(dir, name)
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue
+        const localId = entry.name.slice(0, -6)
+        const path = join(dir, entry.name)
         this.paths.set(localId, path)
-        files.push({ path, project, localId })
+        files.push({ path, project, localId, kind: "main" })
+
+        const subDir = join(dir, localId, "subagents")
+        let subNames: string[]
+        try {
+          subNames = await readdir(subDir)
+        } catch {
+          subNames = []
+        }
+        for (const subName of subNames) {
+          if (!subName.endsWith(".jsonl")) continue
+          const stem = subName.slice(0, -6)
+          const childId = `${localId}/${stem}`
+          const childPath = join(subDir, subName)
+          this.paths.set(childId, childPath)
+          files.push({
+            path: childPath,
+            project,
+            localId: childId,
+            kind: "subagent",
+            parentSessionId: localId,
+            agentId: stem.replace(/^agent-/, ""),
+          })
+        }
       }
     }
 
@@ -224,18 +262,30 @@ class ClaudeSource implements SourceAdapter {
       let directory = ""
       let createdAt = 0
       let sessionId = file.localId
+      // A row only counts when it holds real conversation. Files that are just
+      // queue/operation records (the "phantom" sessions) get dropped.
+      let conversation = 0
 
       for (const entry of head) {
+        const isSidechain = entry.isSidechain === true
+        const isMeta = entry.isMeta === true
+        const speaks = entry.type === "user" || entry.type === "assistant"
+        // In a main transcript only the parent's own turns may name it;
+        // sidechain (subagent) and injected-meta turns are noise there.
+        const usable = speaks && (file.kind === "subagent" || (!isSidechain && !isMeta))
+        if (usable) conversation++
         if (entry.type === "summary" && typeof entry.summary === "string" && !title) {
           title = entry.summary
         }
-        if (entry.type !== "user") continue
+        if (!usable) continue
         if (!directory && typeof entry.cwd === "string") directory = entry.cwd
         if (typeof entry.sessionId === "string") sessionId = entry.sessionId
         if (!createdAt) createdAt = timeOf(entry.timestamp) ?? 0
         if (!title) title = messageText(entry)
         if (directory && title) break
       }
+
+      if (conversation === 0) return undefined
 
       const liveInfo = live.get(sessionId) ?? live.get(file.localId)
       if (liveInfo) {
@@ -244,9 +294,14 @@ class ClaudeSource implements SourceAdapter {
         if (typeof liveInfo.startedAt === "number") createdAt = liveInfo.startedAt
       }
 
+      const label =
+        file.kind === "subagent" && !title
+          ? `agent ${file.agentId?.slice(0, 8) ?? "?"}`
+          : title || sessionId.slice(0, 8)
+
       const meta: Meta = {
         stamp,
-        title: (title || sessionId.slice(0, 8)).replace(/\s+/g, " ").slice(0, 140),
+        title: label.replace(/\s+/g, " ").slice(0, 140),
         directory: directory || file.project,
         project: file.project,
         createdAt: createdAt || info.mtimeMs,
@@ -254,12 +309,24 @@ class ClaudeSource implements SourceAdapter {
         status: typeof liveInfo?.status === "string" ? liveInfo.status : "archived",
         size: info.size,
         sessionId,
+        kind: file.kind,
+        parentSessionId: file.parentSessionId,
+        agentId: file.agentId,
       }
       this.meta.set(file.path, meta)
       return this.toSummary(file.localId, file.path, meta)
     })
 
-    return rows.filter((row): row is SessionSummary => row !== undefined)
+    const listed = rows.filter((row): row is SessionSummary => row !== undefined)
+    // A subagent row only earns its place when its parent is listed too.
+    const mainIds = new Set(
+      listed
+        .filter((row) => row.kind === "main")
+        .map((row) => row.id.slice(row.id.indexOf(":") + 1)),
+    )
+    return listed.filter(
+      (row) => row.kind === "main" || mainIds.has(row.parentSessionId ?? ""),
+    )
   }
 
   /** Lazy: read exactly one transcript, only when the user joins that session. */

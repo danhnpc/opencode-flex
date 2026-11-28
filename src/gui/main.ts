@@ -1,8 +1,10 @@
 import { watch, type FSWatcher } from "node:fs"
 import { cpus, freemem, totalmem } from "node:os"
+import { execFile } from "node:child_process"
 import type { Plugin } from "@opencode/plugin/gui"
 import { SessionsIpc, SystemIpc } from "./contract"
 import { claudeSource } from "../sources/claude"
+import { createOpenCodeSource, type OpenCodeClient } from "../sources/opencode"
 import { buildTransfer, type TransferClient } from "../core/transfer"
 import {
   agentFor,
@@ -13,13 +15,126 @@ import {
 } from "../core/mode"
 import type { SessionSummary } from "../core/types"
 
+type ProcRow = { pid: number; name: string; cpuPercent: number; memoryBytes: number }
+
+/** Per-process sampling is a child-process spawn, so it runs on demand (panel
+ * expanded) with a short cache instead of on the 1-second metrics tick. */
+const PROCESS_INTERVAL_MS = 2000
+const PROCESS_LIMIT = 25
+let previousProcs = new Map<number, { cpu: number; wall: number }>()
+let processCache: { at: number; rows: ProcRow[] } = { at: 0, rows: [] }
+let processPending: Promise<ProcRow[]> | null = null
+
+function sampleProcesses(): Promise<ProcRow[]> {
+  const now = Date.now()
+  if (processCache.rows.length && now - processCache.at < PROCESS_INTERVAL_MS) {
+    return Promise.resolve(processCache.rows)
+  }
+  if (processPending) return processPending
+  processPending = collectProcesses(now).finally(() => {
+    processPending = null
+  })
+  return processPending
+}
+
+function collectProcesses(now: number): Promise<ProcRow[]> {
+  return new Promise((resolve) => {
+    if (process.platform === "win32") {
+      const script =
+        "Get-Process | Where-Object WorkingSet64 -gt 0 | Sort-Object WorkingSet64 -Descending | " +
+        "Select-Object -First 25 Name,Id,WorkingSet64,CPU | ConvertTo-Json -Compress"
+      execFile(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-Command", script],
+        { windowsHide: true, timeout: 5000, maxBuffer: 8 * 1024 * 1024 },
+        (error, stdout) =>
+          resolve(
+            error || !stdout.trim() ? processCache.rows : parsePowerShell(stdout, now),
+          ),
+      )
+      return
+    }
+    execFile(
+      "ps",
+      ["-axo", "pid=,comm=,rss=,pcpu="],
+      { timeout: 5000, maxBuffer: 8 * 1024 * 1024 },
+      (error, stdout) =>
+        resolve(error || !stdout ? processCache.rows : parsePs(stdout)),
+    )
+  })
+}
+
+/** Get-Process reports total processor seconds; the percent needs a delta
+ * against the previous sample, so the first pass shows 0% until it has one. */
+function parsePowerShell(stdout: string, now: number): ProcRow[] {
+  let data: unknown
+  try {
+    data = JSON.parse(stdout)
+  } catch {
+    return processCache.rows
+  }
+  const list = Array.isArray(data) ? data : [data]
+  const previous = previousProcs
+  const next = new Map<number, { cpu: number; wall: number }>()
+  const rows: ProcRow[] = []
+  for (const entry of list) {
+    const item = entry as {
+      Name?: string
+      Id?: number
+      WorkingSet64?: number
+      CPU?: number
+    }
+    const pid = Number(item.Id ?? 0)
+    if (!pid) continue
+    const cpuSeconds = Number(item.CPU ?? 0)
+    const last = previous.get(pid)
+    let cpuPercent = 0
+    if (last) {
+      const elapsed = (now - last.wall) / 1000
+      const delta = cpuSeconds - last.cpu
+      if (elapsed > 0) cpuPercent = Math.round((delta / elapsed) * 100)
+    }
+    next.set(pid, { cpu: cpuSeconds, wall: now })
+    rows.push({
+      pid,
+      name: String(item.Name ?? "?"),
+      cpuPercent: Math.max(0, cpuPercent),
+      memoryBytes: Number(item.WorkingSet64 ?? 0),
+    })
+  }
+  previousProcs = next
+  processCache = { at: now, rows }
+  return rows
+}
+
+function parsePs(stdout: string): ProcRow[] {
+  const rows: ProcRow[] = []
+  for (const line of stdout.split("\n")) {
+    const match = line.trim().match(/^(\d+)\s+(.+?)\s+(\d+)\s+([\d.]+)$/)
+    if (!match) continue
+    rows.push({
+      pid: Number(match[1]),
+      name: (match[2] ?? "?").split("/").pop() ?? match[2] ?? "?",
+      memoryBytes: Number(match[3] ?? 0) * 1024,
+      cpuPercent: Math.round(Number(match[4] ?? 0)),
+    })
+  }
+  rows.sort((a, b) => b.memoryBytes - a.memoryBytes)
+  processCache = { at: Date.now(), rows: rows.slice(0, PROCESS_LIMIT) }
+  return processCache.rows
+}
+
 /**
  * Electron main process: owns the filesystem and the OpenCode client.
  * It never runs an agent, never calls a model, and never reads a transcript
  * until the user clicks Join in the panel.
  */
 export const main: Plugin.MainSetup = (ctx) => {
-  const sources = [claudeSource]
+  // OpenCode's own sessions come from the app client, not from disk.
+  const openCodeSource = createOpenCodeSource(() =>
+    ctx.client ? (ctx.client as unknown as OpenCodeClient) : undefined,
+  )
+  const sources = [claudeSource, openCodeSource]
   const systemProvider = ctx.provide(SystemIpc, {
     read: async () => {
       const current = cpuSnapshot()
@@ -44,6 +159,11 @@ export const main: Plugin.MainSetup = (ctx) => {
         sampledAt: Date.now(),
       }
     },
+    processes: async () => ({
+      processes: await sampleProcesses(),
+      totalMemory: totalmem(),
+      sampledAt: Date.now(),
+    }),
   })
   let cache: SessionSummary[] = []
   let dirty = true
@@ -79,6 +199,9 @@ export const main: Plugin.MainSetup = (ctx) => {
       const sourceId = separator === -1 ? sources[0].id : id.slice(0, separator)
       const localId = separator === -1 ? id : id.slice(separator + 1)
       const source = sources.find((s) => s.id === sourceId) ?? sources[0]
+
+    // OpenCode sessions are already OpenCode sessions: focus them, never import.
+    if (source.id === "opencode") return localId
 
       // Read exactly one transcript. Pure local I/O, zero model tokens.
       const transcript = await source.read(localId)

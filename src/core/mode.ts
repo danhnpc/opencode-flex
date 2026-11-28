@@ -44,3 +44,27 @@ export function permissionsFor(mode: FlexMode): FlexPermissionRule[] {
   }
   return []
 }
+
+/**
+ * The mode a session is really in, read back from the server instead of the
+ * plugin's own store: the plan agent means plan, an `ask` rule on edit or shell
+ * means manual, anything else is the native allow-all we label auto.
+ *
+ * `permissions` is only touched defensively because its exact shape is the
+ * app's, and a mismatch must degrade to a safe label rather than throw.
+ */
+export function modeFromSession(
+  agent: string | undefined,
+  permissions: unknown,
+): FlexMode {
+  if (agent === "plan") return "plan"
+  const rules = Array.isArray(permissions) ? permissions : []
+  const asks = rules.some((rule) => {
+    if (!rule || typeof rule !== "object") return false
+    const r = rule as Record<string, unknown>
+    return (
+      r.effect === "ask" && (r.action === "edit" || r.action === "shell")
+    )
+  })
+  return asks ? "manual" : "auto"
+}
