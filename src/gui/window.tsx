@@ -253,12 +253,9 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
     },
   })
 
-  // The official ComposerPill registry renders its pills in the row ABOVE the
-  // composer. The mode belongs next to the model / effort pickers, which live
-  // inside `form[data-component="composer"] [data-slot="composer-controls"]`.
-  // Move the plugin pill strip into that toolbar. This uses the app's own
-  // data-slot (verified on 2.2.5) and degrades gracefully: if a future release
-  // changes the selector, the pill simply stays in its original row.
+  // Keep the mode picker beside the native model controls. The host can fade
+  // plugin pills when the pointer leaves the composer; pin visibility here so
+  // the picker remains available at rest as well as on hover.
   ctx.add(
     Style,
     `
@@ -266,11 +263,10 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
   order: 1;
   gap: 6px;
   margin-inline: 4px 2px;
+  display: flex !important;
+  opacity: 1 !important;
+  visibility: visible !important;
 }
-/* The host paints this capsule as a raised box. Inside the composer's control
-   row it should read like the app's own ghost pickers: 28px tall, no fill, no
-   shadow, tighter padding. The capsule element is the one carrying
-   data-slot="session-plugin-pill" (and data-component-pill="true"). */
 [data-component="session-plugin-pills"][data-flex-relocated="true"] [data-slot="session-plugin-pill"] {
   height: 28px;
   padding-inline: 8px;
@@ -281,14 +277,12 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
   box-shadow: none;
   font-weight: 440;
   outline: none;
+  opacity: 1 !important;
+  visibility: visible !important;
 }
-/* Keep a hint of fill while its menu is open, so the pill stays discoverable. */
 [data-component="session-plugin-pills"][data-flex-relocated="true"] [data-slot="session-plugin-pill"][data-expanded="true"] {
   background: rgba(127, 127, 127, 0.14);
 }
-/* The host re-draws its raised box on hover, with a more specific selector
-   than the static rule above. Match that chain, then take the edge away, so
-   only the host's own hover fill stays — which is what the ghost pickers do. */
 [data-component="session-plugin-pills"][data-flex-relocated="true"]
   [data-slot="session-plugin-pill"]:hover:not(:active):not([data-expanded="true"]),
 [data-component="session-plugin-pills"][data-flex-relocated="true"]
