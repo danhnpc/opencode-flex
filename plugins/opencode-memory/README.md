@@ -93,7 +93,19 @@ Each file:
 Deploys go through the `deploy.ps1` script.
 ```
 
-Memories are identified as `<scope>/<filename-without-.md>`, e.g. `project/2026-11-27-deploy-process-facf62d3`.
+Memories are identified as `<scope>/<filename-without-.md>`, e.g. `project/2026-11-27-deploy-process-facf62d3`. Use that **whole scoped id**, including the `project/` or `global/` prefix, for `/forget <id>`, `read` and `delete`.
+
+### Caveats
+
+- **Project identity depends on the exact path text.** `projectSlug` hashes the
+  canonical directory, so `D:\a\b` and `D:/a/b` land in **different** buckets.
+  The app always passes the same canonical form, so this only bites the CLI:
+  pass `--project` exactly as the app stores it (on Windows, backslashes) or
+  `list` reports `No saved memories` while the files are still there. Check with
+  `node src/cli.ts paths`.
+- Verified against OpenCode 2.4.3: 20/20 unit tests, plus `/remember`,
+  `/memories` and `/forget` run end-to-end through `POST /api/session/<id>/command`
+  on the desktop's own server.
 
 ## Configuration
 

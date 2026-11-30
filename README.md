@@ -141,13 +141,24 @@ file, not from `cli.json`):
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["D:/Opencode/opencode-flex"]
+  "plugins": [
+    "D:/Opencode/opencode-flex",
+    "D:/Opencode/opencode-flex/plugins/opencode-memory"
+  ]
 }
 ```
 
+The first entry is the session panel + working modes (GUI-only, no server part).
+The second is `opencode-memory`: `memory_save` / `memory_list` / `memory_read` /
+`memory_delete` tools plus the model-free `/remember`, `/memories` and `/forget`
+commands, stored as plain Markdown under `~/.local/share/opencode/memory`
+(`XDG_DATA_HOME` is honoured). Enable only what you want; each is independent.
+
 On macOS/Linux an absolute path or `file:///...` URL works too. OpenCode watches
-config files, so no restart is needed. Confirm in
-**Settings → Extensions → Plugins**; the switch there toggles the panel.
+config files, so no restart is needed — a newly added plugin entry loads in the
+running service. Confirm in **Settings → Extensions → Plugins**, or with
+`opencode api get /api/plugin`, which lists each id with its `features` and
+`state`.
 
 `dist/gui-experimental.cjs` is committed on purpose: OpenCode requires a
 prebuilt CommonJS bundle, so a fresh clone works without a build step. After
