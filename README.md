@@ -14,11 +14,13 @@ The first supported source is Claude Code (`~/.claude/...`). The source layer is
 pluggable: adding another agent later means adding one adapter, not renaming the
 repo or rewriting the UI — hence the deliberately general name.
 
-> **Status:** early / experimental. Built against OpenCode Desktop **2.2.5**.
+> **Status:** early / experimental. Built on OpenCode Desktop 2.2.5 and
+> re-validated on **2.4.3** (the `./gui-experimental` SDK surface and every
+> endpoint this plugin uses were unchanged between the two).
 > The GUI plugin SDK (`./gui-experimental`) and the session import endpoint are
 > both marked experimental upstream and may change between releases.
 
-### Verified on 2.2.5 (Windows)
+### Verified on 2.4.3 (Windows)
 
 - `/api/plugin` reports `flex-session-bridge` as `{"features":{"gui":true},"state":{"status":"active"}}` — a GUI-only plugin loads without a server part.
 - `/api/plugin/gui?id=flex-session-bridge` serves the prebuilt CJS bundle.
@@ -27,6 +29,13 @@ repo or rewriting the UI — hence the deliberately general name.
 - Listing 762 root sessions from ~1.3 GB of transcripts took ~0.3–0.6 s; reading one 500 KB transcript took ~4 ms.
 - All three working modes were exercised end-to-end against a temporary session: `plan` → agent `plan`, `manual` → two `ask` rules, `auto` → cleared rules. Session was removed afterwards.
 - Verified visually on the running desktop: the `Flex Sessions` panel lists sessions, and the `Auto` pill sits in the composer toolbar immediately next to the `Default` effort picker.
+
+### Notes from the 2.4.3 update
+
+- The desktop auto-updated 2.2.5 → 2.4.3 (`effect` moved 3.x → **4.1.0**) and this plugin needed **no source changes to keep working** — typecheck, build, the served bundle and the running UI all passed unchanged.
+- `agent.list` / `model.default` can answer empty/`null` for a directory that has never been opened as a workspace, or while the model catalog is still loading right after a server restart. `buildTransfer` now falls back to the server default, so imported history is no longer labelled `unknown` in that window.
+- The composer markup shifted slightly in 2.4.3 (a sibling row was removed and `composer-controls` lost two spacing classes); the pill's target selector `[data-slot="composer-controls"] > div` is unchanged, so the relocation still lands correctly.
+- `plugins/opencode-memory` was bumped to `@opencode/plugin@2.4.3` as well: **20/20 tests pass**.
 
 ---
 
@@ -77,7 +86,7 @@ moves the pill strip into the composer's control row
 `MutationObserver`, and tunes spacing with the `Style` registry.
 
 This is the one part that relies on the app's internal `data-slot` attributes
-(verified on Desktop 2.2.5). It degrades gracefully: if a future release changes
+(verified on Desktop 2.2.5 and 2.4.3). It degrades gracefully: if a future release changes
 those selectors, the pill simply stays in its original row above the composer —
 mode switching, Shift+Tab and Join all keep working. No `app.asar` patch, no DOM
 cloning, no model call.
@@ -116,7 +125,7 @@ do afterwards. Two-way sync would no longer be a frontend-only plugin.
 
 ## Install
 
-Requirements: OpenCode Desktop **2.2.5+**, Node 20+.
+Requirements: OpenCode Desktop **2.2.5+** (developed and tested through **2.4.3**), Node 20+.
 
 ```sh
 git clone https://github.com/danhnpc/opencode-flex.git

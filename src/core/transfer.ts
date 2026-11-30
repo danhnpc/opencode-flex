@@ -10,17 +10,22 @@ export interface ModelRefLike {
   providerID: string
 }
 
+/** Location is optional everywhere, matching the generated input types. */
+export interface Where {
+  location?: { directory?: string }
+}
+
 export interface TransferClient {
   location: {
-    get(input: { location: { directory: string } }): Promise<{ project: { id: string } }>
+    get(input: Where): Promise<{ project: { id: string } }>
   }
   agent: {
-    list(input: { location: { directory: string } }): Promise<{
+    list(input: Where): Promise<{
       data: Array<{ id: string; mode: string; model?: ModelRefLike }>
     }>
   }
   model: {
-    default(input: { location: { directory: string } }): Promise<{
+    default(input: Where): Promise<{
       data: { modelID: string; providerID: string } | null
     }>
   }
@@ -44,9 +49,9 @@ const ZERO_TOKENS = {
  * request to an inference provider. This is the whole "join" operation.
  *
  * - `info.location.directory` is the original session's cwd, so OpenCode works
- *   on the same codebase.
- * - `info.model` / `info.agent` are left out, so OpenCode's own defaults apply
- *   and OpenCode's model produces every subsequent answer.
+ *   on the same code.
+ * - `info.agent` is the mode the user picked, and `info.model` is left out, so
+ *   OpenCode's own configured model answers every later prompt.
  * - tool calls are folded into text parts instead of being reconstructed as
  *   OpenCode tool parts (the two formats are not equivalent).
  */
@@ -56,13 +61,19 @@ export async function buildTransfer(
   opts: { title: string; source: string; agent: string },
 ): Promise<TransferPayload> {
   const directory = transcript.directory
-  const where = { directory }
+  const where = { location: { directory } }
 
-  const [loc, agents, model] = await Promise.all([
-    client.location.get({ location: where }),
-    client.agent.list({ location: where }),
-    client.model.default({ location: where }),
-  ])
+  const loc = await client.location.get(where)
+
+  // A directory that has never been opened as a workspace, and the window right
+  // after the desktop server restarts, can both answer with an empty agent list
+  // or a null default model. Fall back to the server default, then to the agent
+  // config, so imported history is not labelled "unknown" for every reply.
+  let agents = await client.agent.list(where)
+  if (!agents.data.length) agents = await client.agent.list({})
+
+  let model = await client.model.default(where)
+  if (!model.data) model = await client.model.default({})
 
   const agent =
     opts.agent ||

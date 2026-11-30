@@ -207,7 +207,7 @@ export const main: Plugin.MainSetup = (ctx) => {
       const transcript = await source.read(localId)
       const summary = cache.find((s) => s.id === id)
 
-      // Verified against @opencode/client@2.2.5 generated types.
+      // Verified against @opencode/client@2.4.3 generated types.
       const client = ctx.client
       const payload = await buildTransfer(
         client as unknown as TransferClient,
